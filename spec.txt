@@ -1,0 +1,126 @@
+# tpt-netctl — Design Spec
+
+**Working title only** — not a reserved or confirmed repo name.
+**Type:** new standalone repo
+**License:** MIT OR Apache-2.0 (dual, per house policy)
+**Status:** proposed, unvalidated — see Open Questions before building
+
+## Problem
+
+A modern firewall/router needs to enact filter, NAT, rate-limit, and
+interface state on the real Linux kernel dataplane. Two mature primitives
+already exist for this — `nftables` (via netlink) and eBPF/XDP (via the
+`aya` crate) — but nothing in the `tpt-solutions` portfolio wraps either one
+in a stable, backend-independent Rust API. Every consumer that needs to
+touch the dataplane (a config-reconciliation provider, an admin UI, a rule
+engine) would otherwise need to know which backend is active and how to
+talk to it directly, which locks the whole product to one backend choice
+made too early.
+
+Direct reads this session confirmed the two most plausible internal
+candidates for "already solved" do *not* overlap:
+- `tpt-gatemesh`'s "ambient/eBPF mode" intercepts **HTTP (L7)** traffic to
+  redirect it to a proxy — not packet filtering or NAT at L3/L4.
+- `tpt-boxcar`'s Scope component has a real Rust eBPF agent, but it's built
+  for distributed tracing/observability, not dataplane enforcement.
+
+So this is a genuine gap, not a naming problem.
+
+## Why a standalone repo, not a crate
+
+A clean, stable API over nftables/eBPF is useful to more than one product —
+any future network-facing repo in the portfolio benefits from not
+re-deriving netlink/eBPF plumbing. That's the bar this org already applies
+elsewhere (e.g. `tpt-ferry`, `tpt-quorum`): shared plumbing gets pulled out
+as its own dependency rather than duplicated per consumer.
+
+## Scope
+
+**In scope:**
+- Applying and reading back filter rules, NAT rules, and interface state.
+- Basic rate-limiting/shaping primitives.
+- Per-rule counters (packets/bytes) for observability.
+- A dry-run/validate mode that reports what *would* change without
+  mutating anything.
+- Atomic apply — a partial failure must never leave the dataplane in a
+  half-configured state.
+
+**Explicitly out of scope:**
+- DHCP, DNS, VPN — separate concerns, separate components.
+- High availability / failover — that's `tpt-quorum`'s job.
+- Any admin UI or rule-authoring syntax — rules arrive already structured,
+  from `portcullis-rules` (see the `tpt-portcullis` spec).
+- Deciding *what* rules should exist — this crate only enacts a given
+  `Ruleset`, it doesn't generate or reconcile one (that's `tpt-bastion`'s
+  network provider).
+
+## Architecture
+
+A single trait, two backend implementations to start:
+
+```rust
+trait DataplaneBackend {
+    fn validate(&self, diff: &RulesetDiff) -> Result<ValidationReport>;
+    fn apply(&self, diff: &RulesetDiff) -> Result<ApplyReport>;
+    fn read_state(&self) -> Result<DataplaneState>;
+    fn counters(&self, rule_id: RuleId) -> Result<Counters>;
+    fn interfaces(&self) -> Result<Vec<InterfaceInfo>>;
+}
+
+struct NftablesBackend { /* netlink-based, default */ }
+struct EbpfBackend      { /* aya-based, opt-in acceleration */ }
+```
+
+- **`NftablesBackend`** is the default, mature path. nftables already
+  supports atomic transaction commits natively, which maps directly onto
+  the `apply()` atomicity requirement.
+- **`EbpfBackend`** is an *opt-in acceleration layer* for specific hot
+  paths (e.g. line-rate filtering under DDoS load), not a full replacement
+  for nftables initially. Its atomicity story (atomic map-swap) needs to be
+  designed explicitly rather than assumed equivalent to nftables'.
+- **Diff/apply model.** Callers submit a desired `Ruleset` (the type lives
+  in `portcullis-rules`, not here — this repo only consumes it); the
+  backend diffs against currently-installed state and applies the minimal
+  delta. `validate()` is required, not optional, because `tpt-bastion`'s
+  plan step depends on a real dry-run.
+- **Observability.** Counters should be exposed in a shape that
+  `tpt-fathom` (existing portfolio repo — memory-safe protocol/packet
+  inspection engine) can subscribe to. Read `tpt-fathom` directly before
+  finalizing this shape — it may already define a compatible event/counter
+  structure that shouldn't be reinvented.
+
+## Internal dependencies to check before writing code
+
+- **`tpt-linux-hw`** — async sysfs/PCI/USB/block enumeration and netlink
+  event streaming. Interface discovery here should reuse this, not
+  reimplement netlink enumeration a second time.
+- **`tpt-fathom`** — for the counters/observability event shape above.
+
+## External dependencies
+
+- `rtnetlink` (or equivalent) for the nftables backend.
+- `aya` for the eBPF backend.
+- `tokio` for async I/O.
+
+## Phased approach
+
+1. `NftablesBackend` only — filter + NAT + basic counters. Get this
+   correct and tested before touching eBPF at all.
+2. Validate the eBPF acceleration thesis with real measurements (does a
+   hot-path workload actually need it, and by how much) before committing
+   engineering time to `EbpfBackend` — same "validate before build"
+   discipline the house policy already applies to `tpt-strata`/`tpt-bedrock`.
+3. `EbpfBackend` for the specific hot paths the measurement in step 2
+   justifies, not as a blanket replacement.
+
+## Open questions
+
+- Does `nftnl`-style netlink tooling in the current Rust ecosystem cover
+  everything needed, or are there gaps that require raw netlink message
+  construction?
+- What does "interface state" need to include for DHCP/routing integration
+  later — decide the minimum viable `InterfaceInfo` shape now so it doesn't
+  need a breaking change once DHCP is built.
+- Confirm `tpt-fathom`'s actual event/counter types before finalizing the
+  observability hook signature above — this was not read directly this
+  session.
