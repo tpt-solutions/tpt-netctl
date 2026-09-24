@@ -11,14 +11,12 @@ broken into tasks yet; the spec requires validating the acceleration thesis
 with real measurements before committing engineering time to it (see
 Follow-ups below).
 
-**Dependency note:** `portcullis-rules` (from `tpt-portcullis`) and
-`tpt-fathom`'s counter/event shape have no code yet — `tpt-portcullis` is
-spec-only, `tpt-fathom` doesn't exist as a repo. `tpt-linux-hw` (for interface
-discovery) is a real repo (`github.com/tpt-solutions/tpt-linux-hw`) but is
-also still spec+todo only, no code. This workspace defines **local
-placeholder types** for all three, each marked `// TODO(upstream): ...`, so
-Phase 1 work isn't blocked on other unstarted repos. Swapping to the real
-upstream crates is tracked under Follow-ups.
+**Dependency note:** `portcullis-rules` (from `tpt-portcullis`) is a **real
+sibling path dependency** — the rule-model placeholders have been swapped
+out (resolved Follow-up). `tpt-fathom`'s counter/event shape and
+`tpt-linux-hw`'s interface enumerator still have no code, so `Counters` and
+`InterfaceInfo` remain local placeholders marked `// TODO(upstream): ...`.
+CI checks out `../tpt-portcullis` as a sibling so the path dep resolves.
 
 ---
 
@@ -51,6 +49,7 @@ upstream crates is tracked under Follow-ups.
 - [x] Define distinct error type(s) — not generic `io::Error` (partial-failure/atomicity errors need to be distinguishable from plain I/O errors)
 - [x] **Placeholder ruleset types** (`Ruleset`, `RulesetDiff`, `Chain`, `Rule`, `Matcher`, `Action`, `Policy`) — shape these directly from `portcullis-rules`' sketch in `tpt-portcullis/spec.txt` (§ Core types) so the eventual swap is a type-for-type replace
   - [x] Mark each with `// TODO(upstream): replace with portcullis-rules::*`
+  - [x] **Resolved:** swapped for real `portcullis-rules` re-exports (see Follow-ups)
 - [x] **Placeholder `Counters`** type (packets, bytes, rule_id)
   - [x] Mark with `// TODO(upstream): align with tpt-fathom's event/counter shape once that repo exists and has been read directly`
 - [x] **Placeholder `InterfaceInfo`** type (name, index, MAC, MTU, admin state, oper state — minimum viable shape for future DHCP/routing integration per spec's open question)
@@ -108,7 +107,8 @@ upstream crates is tracked under Follow-ups.
 
 Not broken into detailed tasks yet — revisit once their preconditions are met.
 
-- [ ] Swap placeholder `Ruleset`/`RulesetDiff`/`Chain`/`Rule`/`Matcher`/`Action`/`Policy` for real `portcullis-rules` types once `tpt-portcullis` has code
+- [x] Swap placeholder `Ruleset`/`RulesetDiff`/`Chain`/`Rule`/`Matcher`/`Action`/`Policy` for real `portcullis-rules` types once `tpt-portcullis` has code
+  - **Done:** `tpt-netctl-core` path-deps on `portcullis-rules` and re-exports the rule model; `translate`/`backend` reworked for the typed `Matcher`/`Nat(NatRule)`/`RateLimit(ShapingPolicy)` shapes; `RuleId` is the newtype everywhere.
 - [ ] Swap placeholder `Counters` for `tpt-fathom`'s real event/counter shape once that repo exists and has been read directly
 - [ ] Swap placeholder interface enumeration for `tpt-linux-hw`'s enumerator — pin as a git dependency on `github.com/tpt-solutions/tpt-linux-hw` once it has published code
 - [ ] Scaffold `crates/tpt-netctl-ebpf` as an empty/stub crate only (no implementation) — keep it clearly out of Phase 1

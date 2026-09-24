@@ -15,3 +15,4 @@ repository = "https://github.com/tpt-solutions/tpt-netctl"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+portcullis-rules = { path = "../tpt-portcullis/crates/portcullis-rules" }

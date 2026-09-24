@@ -33,8 +33,10 @@ the host network stack is never modified.
 - `#![deny(missing_docs)]` on every crate — document all public items.
 - Per-function privilege docs: every method that needs `CAP_NET_ADMIN`
   says so in its own rustdoc, not just at crate level.
-- `TODO(upstream)` markers on placeholder types — do not remove until the
-  corresponding Follow-up in `todo.md` is completed.
+- `TODO(upstream)` markers on remaining placeholder types (`Counters`,
+  `InterfaceInfo`) — do not remove until the corresponding Follow-up in
+  `todo.md` is completed. The rule-model placeholders have already been
+  swapped for `portcullis-rules` re-exports.
 - Run `cargo fmt` before committing.
 
 ## Commit messages

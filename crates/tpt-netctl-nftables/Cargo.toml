@@ -14,6 +14,7 @@ integration = []
 
 [dependencies]
 tpt-netctl-core = { path = "../tpt-netctl-core" }
+portcullis-rules.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

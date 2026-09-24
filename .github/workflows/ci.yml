@@ -18,15 +18,27 @@ jobs:
       matrix:
         rust: [stable, "1.82"]
     steps:
+      # Sibling checkout: tpt-netctl path-deps on portcullis-rules.
       - uses: actions/checkout@v4
+        with:
+          path: tpt-netctl
+      - uses: actions/checkout@v4
+        with:
+          repository: TPT-Solutions/tpt-portcullis
+          path: tpt-portcullis
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo doc --workspace --no-deps
+        with:
+          workspaces: tpt-netctl
+      - name: Build + test + clippy + doc
+        working-directory: tpt-netctl
+        run: |
+          cargo build --workspace
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo doc --workspace --no-deps
 
   integration:
     name: integration (privileged, netns)
@@ -34,11 +46,20 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: tpt-netctl
+      - uses: actions/checkout@v4
+        with:
+          repository: TPT-Solutions/tpt-portcullis
+          path: tpt-portcullis
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tpt-netctl
       # Run privileged integration tests inside an isolated network
       # namespace so the CI host's real network stack is never touched.
       - name: Run integration tests in netns
+        working-directory: tpt-netctl
         run: |
           sudo unshare --net --map-root-user --mount-proc \
             bash -c '
@@ -51,4 +72,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: tpt-netctl
+      - uses: actions/checkout@v4
+        with:
+          repository: TPT-Solutions/tpt-portcullis
+          path: tpt-portcullis
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          workdir: tpt-netctl

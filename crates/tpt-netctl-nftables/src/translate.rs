@@ -4,12 +4,19 @@
 //! maps 1:1 onto libnftnl expression types. The actual serialization to
 //! netlink attributes happens in the (Phase 2 continuation) batch builder.
 //!
+//! Matcher/action types are the `portcullis-rules` typed model (re-exported
+//! through `tpt-netctl-core`); stringly `Option<String>` placeholders are gone.
+//!
 //! # Privilege
 //!
 //! Translation itself is pure and requires no privilege. Sending the
 //! resulting batch to the kernel requires `CAP_NET_ADMIN`.
 
-use tpt_netctl_core::{Action, Matcher, NetctlError, Rule};
+use portcullis_rules::{
+    Action, AddressMatcher, InterfaceMatcher, Matcher, NatRule, NatType, PortMatcher, Protocol,
+    ShapingPolicy,
+};
+use tpt_netctl_core::{NetctlError, Rule};
 
 /// Intermediate nftables expression, ready for libnftnl serialization.
 ///
@@ -97,7 +104,7 @@ pub fn filter_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
     Ok(exprs)
 }
 
-/// Translate a NAT rule (snat/dnat) into [`NftExpr`]s.
+/// Translate a NAT rule (snat/dnat/masquerade) into [`NftExpr`]s.
 ///
 /// NAT rules are evaluated in the appropriate hook (prerouting /
 /// postrouting); the hook selection happens at chain-creation time, not
@@ -110,12 +117,7 @@ pub fn filter_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
 pub fn nat_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
     let mut exprs = matcher_to_exprs(&rule.matcher);
     match &rule.action {
-        Action::Snat { address } => exprs.push(NftExpr::Snat {
-            address: address.clone(),
-        }),
-        Action::Dnat { address } => exprs.push(NftExpr::Dnat {
-            address: address.clone(),
-        }),
+        Action::Nat(nat) => exprs.push(nat_to_expr(nat)),
         other => {
             return Err(NetctlError::Unsupported(format!(
                 "nat_rule_to_nft called with non-NAT action: {other:?}"
@@ -137,10 +139,7 @@ pub fn nat_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
 pub fn ratelimit_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
     let mut exprs = matcher_to_exprs(&rule.matcher);
     match &rule.action {
-        Action::RateLimit { rate, burst } => exprs.push(NftExpr::Limit {
-            rate: *rate,
-            burst: *burst,
-        }),
+        Action::RateLimit(policy) => exprs.push(shaping_to_expr(policy)),
         other => {
             return Err(NetctlError::Unsupported(format!(
                 "ratelimit_rule_to_nft called with non-ratelimit action: {other:?}"
@@ -152,39 +151,91 @@ pub fn ratelimit_rule_to_nft(rule: &Rule) -> Result<Vec<NftExpr>, NetctlError> {
     Ok(exprs)
 }
 
+/// Map a [`NatRule`] onto its nftables expression.
+fn nat_to_expr(nat: &NatRule) -> NftExpr {
+    match nat.nat_type {
+        NatType::Snat => NftExpr::Snat {
+            address: nat.to.address.clone(),
+        },
+        NatType::Dnat => NftExpr::Dnat {
+            address: nat.to.address.clone().unwrap_or_default(),
+        },
+        NatType::Masquerade => NftExpr::Snat { address: None },
+    }
+}
+
+/// Map a [`ShapingPolicy`] onto its nftables `limit` expression.
+///
+/// Only [`RateUnit::PacketsPerSecond`] maps directly; bit/byte units are
+/// clamped into the pps-shaped fields (Phase 2 basic primitive — full
+/// unit-aware shaping is a follow-up).
+fn shaping_to_expr(policy: &ShapingPolicy) -> NftExpr {
+    let _ = policy.unit; // unit-aware qdisc shaping is a follow-up
+    NftExpr::Limit {
+        rate: policy.rate,
+        burst: u32::try_from(policy.burst).unwrap_or(u32::MAX),
+    }
+}
+
 /// Convert a [`Matcher`] into the corresponding [`NftExpr`]s (AND-ed).
 fn matcher_to_exprs(m: &Matcher) -> Vec<NftExpr> {
     let mut exprs = Vec::new();
-    if let Some(iface) = &m.in_interface {
+    if let InterfaceMatcher::Name(name) = &m.in_interface {
         exprs.push(NftExpr::Interface {
             is_input: true,
-            name: iface.clone(),
+            name: name.clone(),
         });
     }
-    if let Some(iface) = &m.out_interface {
+    if let InterfaceMatcher::Name(name) = &m.out_interface {
         exprs.push(NftExpr::Interface {
             is_input: false,
-            name: iface.clone(),
+            name: name.clone(),
         });
     }
-    if let Some(proto) = &m.protocol {
-        exprs.push(NftExpr::Protocol {
-            name: proto.clone(),
-        });
+    if let Some(name) = protocol_name(&m.protocol) {
+        exprs.push(NftExpr::Protocol { name });
     }
-    if let Some(addr) = &m.src_addr {
-        exprs.push(NftExpr::SrcAddr { addr: addr.clone() });
+    if let Some(addr) = address_string(&m.src_addr) {
+        exprs.push(NftExpr::SrcAddr { addr });
     }
-    if let Some(addr) = &m.dst_addr {
-        exprs.push(NftExpr::DstAddr { addr: addr.clone() });
+    if let Some(addr) = address_string(&m.dst_addr) {
+        exprs.push(NftExpr::DstAddr { addr });
     }
-    if let Some(port) = &m.src_port {
-        exprs.push(NftExpr::SrcPort { port: port.clone() });
+    if let Some(port) = port_string(&m.src_port) {
+        exprs.push(NftExpr::SrcPort { port });
     }
-    if let Some(port) = &m.dst_port {
-        exprs.push(NftExpr::DstPort { port: port.clone() });
+    if let Some(port) = port_string(&m.dst_port) {
+        exprs.push(NftExpr::DstPort { port });
     }
     exprs
+}
+
+fn protocol_name(p: &Protocol) -> Option<String> {
+    match p {
+        Protocol::Any => None,
+        Protocol::Tcp => Some("tcp".into()),
+        Protocol::Udp => Some("udp".into()),
+        Protocol::Icmp => Some("icmp".into()),
+        Protocol::Icmpv6 => Some("icmpv6".into()),
+        Protocol::Number(n) => Some(n.to_string()),
+    }
+}
+
+fn address_string(a: &AddressMatcher) -> Option<String> {
+    match a {
+        AddressMatcher::Any => None,
+        AddressMatcher::Single(ip) => Some(ip.to_string()),
+        AddressMatcher::Cidr { addr, prefix } => Some(format!("{addr}/{prefix}")),
+        AddressMatcher::Range { start, end } => Some(format!("{start}-{end}")),
+    }
+}
+
+fn port_string(p: &PortMatcher) -> Option<String> {
+    match p {
+        PortMatcher::Any => None,
+        PortMatcher::Single(port) => Some(port.to_string()),
+        PortMatcher::Range(r) => Some(format!("{}-{}", r.start, r.end)),
+    }
 }
 
 /// Convert an [`Action`] into its terminal [`NftExpr`] verdict.
@@ -199,18 +250,19 @@ fn action_to_verdict(action: &Action) -> NftExpr {
         Action::Continue => NftExpr::Continue,
         // NAT / RateLimit are handled by their dedicated translators;
         // reaching here means the caller used the wrong entry point.
-        Action::Snat { .. } | Action::Dnat { .. } | Action::RateLimit { .. } => NftExpr::Continue,
+        Action::Nat(_) | Action::RateLimit(_) => NftExpr::Continue,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_netctl_core::Matcher;
+    use portcullis_rules::{Matcher, PortMatcher, Protocol, RuleId, TranslationTarget};
 
     fn rule(matcher: Matcher, action: Action) -> Rule {
         Rule {
-            id: 1,
+            id: RuleId(1),
+            priority: 10,
             description: None,
             matcher,
             action,
@@ -220,13 +272,16 @@ mod tests {
     #[test]
     fn filter_accept_with_full_matcher() {
         let m = Matcher {
-            in_interface: Some("eth0".into()),
-            out_interface: None,
-            protocol: Some("tcp".into()),
-            src_addr: Some("10.0.0.0/8".into()),
-            dst_addr: None,
-            src_port: None,
-            dst_port: Some("443".into()),
+            in_interface: InterfaceMatcher::Name("eth0".into()),
+            out_interface: InterfaceMatcher::Any,
+            protocol: Protocol::Tcp,
+            src_addr: AddressMatcher::Cidr {
+                addr: "10.0.0.0".parse().unwrap(),
+                prefix: 8,
+            },
+            dst_addr: AddressMatcher::Any,
+            src_port: PortMatcher::Any,
+            dst_port: PortMatcher::Single(443),
         };
         let exprs = filter_rule_to_nft(&rule(m, Action::Accept)).unwrap();
         assert_eq!(
@@ -236,15 +291,11 @@ mod tests {
                     is_input: true,
                     name: "eth0".into()
                 },
-                NftExpr::Protocol {
-                    name: "tcp".into()
-                },
+                NftExpr::Protocol { name: "tcp".into() },
                 NftExpr::SrcAddr {
                     addr: "10.0.0.0/8".into()
                 },
-                NftExpr::DstPort {
-                    port: "443".into()
-                },
+                NftExpr::DstPort { port: "443".into() },
                 NftExpr::Accept,
             ]
         );
@@ -258,9 +309,8 @@ mod tests {
 
     #[test]
     fn filter_jump() {
-        let exprs =
-            filter_rule_to_nft(&rule(Matcher::default(), Action::Jump("log_chain".into())))
-                .unwrap();
+        let exprs = filter_rule_to_nft(&rule(Matcher::default(), Action::Jump("log_chain".into())))
+            .unwrap();
         assert_eq!(
             exprs,
             vec![NftExpr::Jump {
@@ -273,9 +323,7 @@ mod tests {
     fn nat_snat_with_address() {
         let r = rule(
             Matcher::default(),
-            Action::Snat {
-                address: Some("203.0.113.1".into()),
-            },
+            Action::Nat(NatRule::snat("203.0.113.1")),
         );
         let exprs = nat_rule_to_nft(&r).unwrap();
         assert_eq!(
@@ -288,22 +336,14 @@ mod tests {
 
     #[test]
     fn nat_snat_masquerade() {
-        let r = rule(Matcher::default(), Action::Snat { address: None });
+        let r = rule(Matcher::default(), Action::Nat(NatRule::masquerade()));
         let exprs = nat_rule_to_nft(&r).unwrap();
-        assert_eq!(
-            exprs,
-            vec![NftExpr::Snat { address: None }]
-        );
+        assert_eq!(exprs, vec![NftExpr::Snat { address: None }]);
     }
 
     #[test]
     fn nat_dnat() {
-        let r = rule(
-            Matcher::default(),
-            Action::Dnat {
-                address: "10.0.0.2".into(),
-            },
-        );
+        let r = rule(Matcher::default(), Action::Nat(NatRule::dnat("10.0.0.2")));
         let exprs = nat_rule_to_nft(&r).unwrap();
         assert_eq!(
             exprs,
@@ -326,21 +366,16 @@ mod tests {
     fn ratelimit_translates_to_limit_expr() {
         let r = rule(
             Matcher {
-                protocol: Some("udp".into()),
+                protocol: Protocol::Udp,
                 ..Default::default()
             },
-            Action::RateLimit {
-                rate: 100,
-                burst: 50,
-            },
+            Action::RateLimit(ShapingPolicy::pps(100, 50)),
         );
         let exprs = ratelimit_rule_to_nft(&r).unwrap();
         assert_eq!(
             exprs,
             vec![
-                NftExpr::Protocol {
-                    name: "udp".into()
-                },
+                NftExpr::Protocol { name: "udp".into() },
                 NftExpr::Limit {
                     rate: 100,
                     burst: 50
@@ -362,15 +397,34 @@ mod tests {
     #[test]
     fn matcher_all_fields_produce_all_exprs() {
         let m = Matcher {
-            in_interface: Some("eth0".into()),
-            out_interface: Some("eth1".into()),
-            protocol: Some("tcp".into()),
-            src_addr: Some("192.168.1.1".into()),
-            dst_addr: Some("10.1.1.1".into()),
-            src_port: Some("1024-65535".into()),
-            dst_port: Some("22".into()),
+            in_interface: InterfaceMatcher::Name("eth0".into()),
+            out_interface: InterfaceMatcher::Name("eth1".into()),
+            protocol: Protocol::Tcp,
+            src_addr: AddressMatcher::Single("192.168.1.1".parse().unwrap()),
+            dst_addr: AddressMatcher::Single("10.1.1.1".parse().unwrap()),
+            src_port: PortMatcher::Range(portcullis_rules::PortRange::new(1024, 65535).unwrap()),
+            dst_port: PortMatcher::Single(22),
         };
         let exprs = matcher_to_exprs(&m);
         assert_eq!(exprs.len(), 7);
+    }
+
+    #[test]
+    fn translation_target_port_is_carried_in_nat_rule() {
+        // Ensure NatRule with a port rewrite still maps to the address expr
+        // (port rewrite itself is a Phase 2 batch-builder concern).
+        let mut nat = NatRule::snat("192.0.2.1");
+        nat.to = TranslationTarget {
+            address: Some("192.0.2.1".into()),
+            port: Some(8080),
+        };
+        let r = rule(Matcher::default(), Action::Nat(nat));
+        let exprs = nat_rule_to_nft(&r).unwrap();
+        assert_eq!(
+            exprs,
+            vec![NftExpr::Snat {
+                address: Some("192.0.2.1".into())
+            }]
+        );
     }
 }

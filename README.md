@@ -22,9 +22,14 @@ which dataplane backend is active.
 
 ## Usage
 
+Rule types (`Ruleset`, `Rule`, `Matcher`, `Action`, …) come from
+[`portcullis-rules`](../tpt-portcullis) and are re-exported through
+`tpt-netctl-core`:
+
 ```rust
 use tpt_netctl_core::{
-    Action, Chain, DataplaneBackend, Matcher, Policy, Rule, Ruleset, RulesetDiff,
+    Action, Chain, DataplaneBackend, Matcher, Policy, PortMatcher, Protocol, Rule, RuleId,
+    Ruleset, RulesetDiff,
 };
 use tpt_netctl_nftables::NftablesBackend;
 
@@ -35,12 +40,13 @@ fn main() -> Result<(), tpt_netctl_core::NetctlError> {
     // Describe the desired change.
     let diff = RulesetDiff {
         add: vec![Rule {
-            id: 1,
+            id: RuleId(1),
+            priority: 10,
             description: Some("allow ssh".into()),
             matcher: Matcher {
-                protocol: Some("tcp".into()),
-                dst_port: Some("22".into()),
-                ..Default::default()
+                protocol: Protocol::Tcp,
+                dst_port: PortMatcher::Single(22),
+                ..Matcher::any()
             },
             action: Action::Accept,
         }],
@@ -58,7 +64,7 @@ fn main() -> Result<(), tpt_netctl_core::NetctlError> {
 
     // Read back state and per-rule counters.
     let state = backend.read_state()?;
-    let counters = backend.counters(1)?;
+    let counters = backend.counters(RuleId(1))?;
     println!(
         "installed chains: {}, rule 1 counters: {} pkts / {} bytes",
         state.ruleset.chains.len(),

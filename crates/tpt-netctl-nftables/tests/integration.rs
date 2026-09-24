@@ -12,9 +12,9 @@
 
 #![cfg(all(target_os = "linux", feature = "integration"))]
 
-use tpt_netctl_core::{
-    Action, Chain, DataplaneBackend, Matcher, Policy, Rule, Ruleset, RulesetDiff,
-};
+use portcullis_rules::{InterfaceMatcher, Matcher, PortMatcher, Protocol, RuleId};
+use tpt_netctl_core::{Action, Chain, DataplaneBackend, Policy, Rule, Ruleset, RulesetDiff};
+
 use tpt_netctl_nftables::NftablesBackend;
 
 /// Skip helper: most tests here need real `CAP_NET_ADMIN`.
@@ -23,28 +23,32 @@ fn require_privileged() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+fn sample_rule(id: u64, priority: u32, dst_port: u16) -> Rule {
+    Rule {
+        id: RuleId(id),
+        priority,
+        description: None,
+        matcher: Matcher {
+            protocol: Protocol::Tcp,
+            dst_port: PortMatcher::Single(dst_port),
+            ..Matcher::any()
+        },
+        action: Action::Accept,
+    }
+}
+
 fn sample_diff() -> RulesetDiff {
     RulesetDiff {
         add: vec![
-            Rule {
-                id: 1,
-                description: Some("allow ssh".into()),
-                matcher: Matcher {
-                    protocol: Some("tcp".into()),
-                    dst_port: Some("22".into()),
-                    ..Default::default()
-                },
-                action: Action::Accept,
+            {
+                let mut r = sample_rule(1, 10, 22);
+                r.description = Some("allow ssh".into());
+                r
             },
-            Rule {
-                id: 2,
-                description: Some("allow http".into()),
-                matcher: Matcher {
-                    protocol: Some("tcp".into()),
-                    dst_port: Some("80".into()),
-                    ..Default::default()
-                },
-                action: Action::Accept,
+            {
+                let mut r = sample_rule(2, 20, 80);
+                r.description = Some("allow http".into());
+                r
             },
         ],
         update: vec![],
@@ -70,15 +74,17 @@ fn atomicity_partial_failure_leaves_state_unchanged() {
     let bad = RulesetDiff {
         add: vec![
             Rule {
-                id: 10,
+                id: RuleId(10),
+                priority: 10,
                 description: None,
-                matcher: Matcher::default(),
+                matcher: Matcher::any(),
                 action: Action::Accept,
             },
             Rule {
-                id: 11,
+                id: RuleId(11),
+                priority: 20,
                 description: None,
-                matcher: Matcher::default(),
+                matcher: Matcher::any(),
                 action: Action::Jump("does_not_exist".into()),
             },
         ],
@@ -107,7 +113,9 @@ fn dry_run_matches_apply() {
     let validation = backend.validate(&diff).expect("validate");
     assert!(validation.ok);
     assert!(
-        validation.planned_changes.contains(&"add 2 rule(s)".to_string()),
+        validation
+            .planned_changes
+            .contains(&"add 2 rule(s)".to_string()),
         "expected planned change 'add 2 rule(s)', got {:?}",
         validation.planned_changes
     );
@@ -133,8 +141,9 @@ fn read_state_round_trip_empty_diff() {
         chains: vec![Chain {
             name: "filter".into(),
             rules: sample_diff().add,
-            policy: Policy::Drop,
+            default_policy: Policy::Drop,
         }],
+        ..Ruleset::default()
     };
     let diff = backend.compute_diff(&desired).expect("compute_diff");
     backend.apply(&diff).expect("apply");

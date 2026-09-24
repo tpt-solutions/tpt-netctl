@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use tpt_netctl_core::{
     Action, ApplyReport, Chain, Counters, DataplaneBackend, DataplaneState, InterfaceInfo,
-    NetctlError, Rule, RuleId, Ruleset, RulesetDiff, ValidationReport,
+    NetctlError, Policy, Rule, RuleId, Ruleset, RulesetDiff, ValidationReport,
 };
 
 use crate::translate::{filter_rule_to_nft, nat_rule_to_nft, ratelimit_rule_to_nft};
@@ -169,7 +169,7 @@ impl NftablesBackend {
                     installed.chains.push(Chain {
                         name: "filter".into(),
                         rules: vec![rule.clone()],
-                        policy: tpt_netctl_core::Policy::Drop,
+                        default_policy: Policy::Drop,
                     });
                 } else {
                     installed.chains[0].rules.push(rule.clone());
@@ -297,7 +297,7 @@ impl DataplaneBackend for NftablesBackend {
         // Seed counters for newly added rules.
         if let Ok(mut counters) = self.counters.lock() {
             for rule in &diff.add {
-                counters.insert(rule.id, Counters::new(rule.id));
+                counters.insert(rule.id, Counters::new(rule.id.0));
             }
             for id in &diff.remove {
                 counters.remove(id);
@@ -374,8 +374,8 @@ impl DataplaneBackend for NftablesBackend {
 /// Dispatch a rule to the correct translator based on its action.
 fn translate_rule(rule: &Rule) -> Result<Vec<crate::translate::NftExpr>, NetctlError> {
     match &rule.action {
-        Action::Snat { .. } | Action::Dnat { .. } => nat_rule_to_nft(rule),
-        Action::RateLimit { .. } => ratelimit_rule_to_nft(rule),
+        Action::Nat(_) => nat_rule_to_nft(rule),
+        Action::RateLimit(_) => ratelimit_rule_to_nft(rule),
         _ => filter_rule_to_nft(rule),
     }
 }
@@ -383,11 +383,12 @@ fn translate_rule(rule: &Rule) -> Result<Vec<crate::translate::NftExpr>, NetctlE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_netctl_core::{Action, Matcher, Policy};
+    use tpt_netctl_core::{Action, Matcher, Policy, PortMatcher};
 
     fn rule(id: u64, action: Action) -> Rule {
         Rule {
-            id,
+            id: RuleId(id),
+            priority: 10,
             description: None,
             matcher: Matcher::default(),
             action,
@@ -399,15 +400,20 @@ mod tests {
             chains: vec![Chain {
                 name: "filter".into(),
                 rules,
-                policy: Policy::Drop,
+                default_policy: Policy::Drop,
             }],
+            ..Ruleset::default()
         }
     }
 
     fn diff_of(desired: Ruleset) -> RulesetDiff {
         // Build a diff by hand for a fresh backend (installed = empty).
         RulesetDiff {
-            add: desired.chains.iter().flat_map(|c| c.rules.clone()).collect(),
+            add: desired
+                .chains
+                .iter()
+                .flat_map(|c| c.rules.clone())
+                .collect(),
             update: vec![],
             remove: vec![],
         }
@@ -474,7 +480,7 @@ mod tests {
         let diff = diff_of(ruleset_with(vec![rule(7, Action::Accept)]));
         backend.apply(&diff).unwrap();
 
-        let c = backend.counters(7).unwrap();
+        let c = backend.counters(RuleId(7)).unwrap();
         assert_eq!(c.rule_id, 7);
         assert_eq!(c.packets, 0);
 
@@ -482,12 +488,12 @@ mod tests {
         let remove = RulesetDiff {
             add: vec![],
             update: vec![],
-            remove: vec![7],
+            remove: vec![RuleId(7)],
         };
         backend.apply(&remove).unwrap();
         assert!(matches!(
-            backend.counters(7).unwrap_err(),
-            NetctlError::UnknownRule(7)
+            backend.counters(RuleId(7)).unwrap_err(),
+            NetctlError::UnknownRule(_)
         ));
     }
 
@@ -505,7 +511,7 @@ mod tests {
         let bad = RulesetDiff {
             add: vec![rule(2, Action::Jump("ghost".into()))],
             update: vec![],
-            remove: vec![1],
+            remove: vec![RuleId(1)],
         };
         assert!(backend.apply(&bad).is_err());
 
@@ -523,10 +529,11 @@ mod tests {
 
         // Update: same id, different action.
         let updated = Rule {
-            id: 1,
+            id: RuleId(1),
+            priority: 10,
             description: None,
             matcher: Matcher {
-                dst_port: Some("443".into()),
+                dst_port: PortMatcher::Single(443),
                 ..Default::default()
             },
             action: Action::Drop,
@@ -542,6 +549,6 @@ mod tests {
         let state = backend.read_state().unwrap();
         let r = &state.ruleset.chains[0].rules[0];
         assert_eq!(r.action, Action::Drop);
-        assert_eq!(r.matcher.dst_port.as_deref(), Some("443"));
+        assert_eq!(r.matcher.dst_port, PortMatcher::Single(443));
     }
 }

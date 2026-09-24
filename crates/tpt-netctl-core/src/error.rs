@@ -6,6 +6,8 @@
 
 use thiserror::Error;
 
+use crate::rules::RuleId;
+
 /// Errors produced by a [`DataplaneBackend`](crate::DataplaneBackend).
 ///
 /// Deliberately *not* `io::Error`: atomicity and partial-failure semantics
@@ -34,9 +36,9 @@ pub enum NetctlError {
     #[error("validation failed: {0}")]
     Validation(String),
 
-    /// A rule referenced a [`RuleId`](crate::RuleId) that does not exist.
+    /// A rule referenced a [`RuleId`] that does not exist.
     #[error("unknown rule id: {0}")]
-    UnknownRule(u64),
+    UnknownRule(RuleId),
 
     /// The backend does not support the requested operation (e.g. an
     /// eBPF-only feature called on `NftablesBackend`).

@@ -23,9 +23,8 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 
-[licenses.exceptions]
-# ring uses a dual ISC/MIT license expression
-{ allow = ["ISC"], crate = ["ring"] }
+# Note: no license exceptions currently needed — ring is not in this tree.
+# Re-add a [[licenses.exceptions]] entry if a future dep requires one.
 
 [bans]
 multiple-versions = "warn"

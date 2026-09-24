@@ -12,17 +12,30 @@ Initial alpha release.
 ### Added
 
 - `tpt-netctl-core`: `DataplaneBackend` trait and shared types
-  (`Ruleset`, `RulesetDiff`, `Chain`, `Rule`, `Matcher`, `Action`,
-  `Policy`, `Counters`, `InterfaceInfo`, `ValidationReport`,
-  `ApplyReport`, `DataplaneState`, `NetctlError`).
-- Placeholder types for upstream dependencies (`portcullis-rules`,
-  `tpt-fathom`, `tpt-linux-hw`) marked `TODO(upstream)`.
+  (`Counters`, `InterfaceInfo`, `ValidationReport`, `ApplyReport`,
+  `DataplaneState`, `NetctlError`).
 - `tpt-netctl-nftables`: `NftablesBackend` scaffold with in-memory
   diff/apply/read_state/counters, filter/NAT/rate-limit translation
   to intermediate `NftExpr`s, and feature-gated privileged integration
   tests.
 - Workspace bootstrap: CI (stable + MSRV 1.82), cargo-deny, dual
   MIT/Apache-2.0 licensing, rustdoc.
+
+### Changed
+
+- **Breaking (0.1.0-alpha):** rule-model types (`Ruleset`, `Chain`,
+  `Rule`, `Matcher`, `Action`, `Policy`, `RuleId`, `RulesetDiff`) are
+  now re-exported from `portcullis-rules` (sibling path dep) instead of
+  local placeholders. Consequences:
+  - `Matcher` fields are typed enums (`Protocol`, `AddressMatcher`,
+    `PortMatcher`, `InterfaceMatcher`), not `Option<String>`.
+  - `Rule` gains `priority: u32`; `Chain` field renamed `policy` →
+    `default_policy`; `Ruleset` gains `version: u64`.
+  - `Action::Snat`/`Dnat`/`RateLimit{rate,burst}` replaced by
+    `Action::Nat(NatRule)` / `Action::RateLimit(ShapingPolicy)`;
+    `Jump`/`Continue` retained.
+  - `RuleId` is a transparent `u64` newtype (not a bare alias);
+    `NetctlError::UnknownRule` now carries `RuleId`.
 
 ### Known limitations
 

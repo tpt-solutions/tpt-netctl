@@ -4,11 +4,12 @@ Backend-independent dataplane control — the `DataplaneBackend` trait and
 shared types for the [`tpt-netctl`](https://github.com/tpt-solutions/tpt-netctl)
 workspace.
 
-## Placeholder types
+## Rule model
 
-Several types are placeholders marked `TODO(upstream)` so Phase 1 isn't
-blocked on unstarted sibling repos (`tpt-portcullis`, `tpt-fathom`,
-`tpt-linux-hw`).
+`Ruleset` / `Chain` / `Rule` / `Matcher` / `Action` / `Policy` / `RuleId` /
+`RulesetDiff` are re-exported from
+[`portcullis-rules`](https://github.com/TPT-Solutions/tpt-portcullis) —
+this crate no longer carries local placeholders for them.
 
 ## License
 
