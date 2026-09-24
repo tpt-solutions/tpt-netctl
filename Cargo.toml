@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tpt-netctl-core",
+    "crates/tpt-netctl-nftables",
+]
+
+[workspace.package]
+authors = ["TPT Solutions"]
+license = "MIT OR Apache-2.0"
+edition = "2021"
+rust-version = "1.82"
+repository = "https://github.com/tpt-solutions/tpt-netctl"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
