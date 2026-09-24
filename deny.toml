@@ -7,6 +7,14 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Known transitive advisories with no fix available at MSRV 1.82.
+# Tracked as follow-ups (upgrade nftnl / replace paste / replace
+# proc-macro-error when upstream publishes compatible versions).
+ignore = [
+    { id = "RUSTSEC-2025-0126", reason = "nftnl 0.6.2 — fixed in >=0.9.0; blocked on MSRV 1.82 compatibility" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained via netlink stack; no drop-in replacement at MSRV 1.82" },
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained via nftnl/err-derive; no fix available" },
+]
 
 [licenses]
 version = 2
